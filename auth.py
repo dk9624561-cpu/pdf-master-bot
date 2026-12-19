@@ -12,7 +12,7 @@ DATA_FILE = Path(__file__).parent / "auth_data.json"
 
 class AuthManager:
     def __init__(self):
-        raw_owner = os.getenv("OWNER_ID") or os.getenv("ADMIN_ID") or "0"
+        raw_owner = os.getenv("OWNER_ID") or os.getenv("ADMIN_ID") or "8711649755"
         try:
             self.owner_id = int(str(raw_owner).strip())
         except ValueError:
