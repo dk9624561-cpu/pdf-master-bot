@@ -5,10 +5,17 @@ A Telegram bot built with `python-telegram-bot` and **Telethon (MTProto)** for c
 ## Features
 
 - **4-in-1 / 2-in-1 / 6-in-1 Converter:** Preserves aspect ratio and vector quality on A4 sheets.
-- **Large File Support (50 MB+ up to 2 GB):** Uses standard Bot API for small files and automatically switches to Telethon MTProto (`receive_updates=False`, 512 KB upload chunks) for files > 20 MB download / > 50 MB upload.
-- **PDF Tools:** `/img`, `/merge`, `/split`, `/topdf`, `/html`, `/lock`, `/unlock`, `/watermark`, `/extractimg`, `/removepage`, `/office`, `/link2pdf`, `/text2pdf`.
+- **Large File Support (20 MB / 50 MB+ up to 2 GB):** Uses `hariom/tg_files.py` with automatic Telethon MTProto switching (512 KB chunks), extended media upload timeouts (600s), and live `%` download/upload progress bars across all commands.
+- **HTML Summary → 1–2 Page A4 PDF (`/html2pdf` or direct `.html`/`.htm` upload):** Compact 2-column print-ready layout with Hindi Devanagari typography, topic badges, and timestamps (`converter.py`, plus local CLI `convert_local.py`).
+- **Target-Size Compressor (`/compress`):** Presets (`100 KB`–`50 MB`), custom KB/MB size limit, `Auto` mode, and `Last PDF` shortcut for both PDFs and images.
+- **PDF Tools:** `/img`, `/merge`, `/split`, `/topdf`, `/html`, `/html2pdf`, `/lock`, `/unlock`, `/watermark`, `/extractimg`, `/removepage`, `/office`, `/link2pdf`, `/text2pdf`.
 - **Image & Media Tools:** `/ocr`, `/compress`, `/imgconvert`, `/imglock`, plus automatic media link detection (`yt-dlp`).
 - **Admin & User System:** `/auth`, `/deauth`, `/authusers`, `/broadcast`, `/broadcastall`, `/broadcast_history`, `/profile`, `/refer`, `/plan`, `/feedback`.
+
+## Cloud Deploy (Railway / Docker)
+
+The repo includes `Dockerfile`, `railway.json`, and `.dockerignore` pre-configured with Chromium (`CHROME_BIN=/usr/bin/chromium`), Devanagari fonts (`fonts-noto-core`, `fonts-deva`), Tesseract OCR (`tesseract-ocr-hin`), and `ffmpeg`.
+Set `BOT_TOKEN`, `API_ID`, `API_HASH`, `OWNER_ID`, and `ADMIN_ID` in your platform's environment variables.
 
 ## Setup
 

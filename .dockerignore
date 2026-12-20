@@ -1,0 +1,10 @@
+.env
+.git
+__pycache__/
+*.pyc
+*.session
+*.session-journal
+temp_files/
+auth_data.json
+broadcast_history.json
+.DS_Store
