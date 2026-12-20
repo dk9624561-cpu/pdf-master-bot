@@ -5,6 +5,8 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
+from hariom.tg_files import download_tg_file, upload_tg_file
+
 TEMP_DIR = Path(__file__).parent / "temp_files"
 TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -19,7 +21,7 @@ async def merge_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]
     ])
     await update.message.reply_text(
-        "🔗 <b>PDF Merge Mode</b>\n<blockquote>Ek-ek karke PDFs bhejein (max 20 MB each). Jab sab bhej dein to <b>Merge Now</b> dabayein.</blockquote>",
+        "🔗 <b>PDF Merge Mode</b>\n<blockquote>Ek-ek karke PDFs bhejein (20MB/50MB+ up to 2GB supported). Jab sab bhej dein to <b>Merge Now</b> dabayein.</blockquote>",
         reply_markup=kb,
         parse_mode=ParseMode.HTML,
     )
@@ -28,20 +30,31 @@ async def merge_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_merge_docs(update: Update, context: ContextTypes.DEFAULT_TYPE, doc):
     files = context.user_data.setdefault("merge_files", [])
     path = TEMP_DIR / f"merge_{update.effective_user.id}_{len(files)}_{doc.file_id}.pdf"
-    tg_file = await context.bot.get_file(doc.file_id)
-    await tg_file.download_to_drive(custom_path=str(path))
-    files.append(str(path))
-    kb = InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(f"🔗 Merge Now ({len(files)})", callback_data="do_merge"),
-            InlineKeyboardButton("❌ Cancel", callback_data="cancel_merge"),
-        ]
-    ])
-    await update.message.reply_text(
-        f"✅ Added <b>{doc.file_name}</b> ({len(files)} total). Aur bhejein ya Merge dabayein.",
-        reply_markup=kb,
-        parse_mode=ParseMode.HTML,
-    )
+    status = await update.message.reply_text(f"📥 <b>Adding {doc.file_name}...</b>", parse_mode=ParseMode.HTML)
+    try:
+        await download_tg_file(
+            context.bot,
+            doc,
+            path,
+            chat_id=update.effective_chat.id,
+            message_id=update.message.message_id,
+            status_msg=status,
+        )
+        files.append(str(path))
+        kb = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(f"🔗 Merge Now ({len(files)})", callback_data="do_merge"),
+                InlineKeyboardButton("❌ Cancel", callback_data="cancel_merge"),
+            ]
+        ])
+        await status.edit_text(
+            f"✅ Added <b>{doc.file_name}</b> ({len(files)} total). Aur bhejein ya Merge dabayein.",
+            reply_markup=kb,
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as e:
+        path.unlink(missing_ok=True)
+        await status.edit_text(f"❌ <b>Download failed:</b> <code>{e}</code>", parse_mode=ParseMode.HTML)
 
 
 def _merge_sync(paths: list, out_path: str) -> int:
@@ -79,13 +92,15 @@ async def merge_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         loop = asyncio.get_running_loop()
         total = await loop.run_in_executor(None, _merge_sync, files, str(out_path))
-        with open(out_path, "rb") as f:
-            await query.message.reply_document(
-                document=f,
-                filename="merged.pdf",
-                caption=f"✅ <b>Merged!</b> Total pages: {total}",
-                parse_mode=ParseMode.HTML,
-            )
+        await upload_tg_file(
+            context.bot,
+            query.message.chat_id,
+            out_path,
+            filename="merged.pdf",
+            caption=f"✅ <b>Merged!</b> Total pages: {total}",
+            parse_mode=ParseMode.HTML,
+            status_msg=query.message,
+        )
         await query.message.delete()
     except Exception as e:
         await query.edit_message_text(f"❌ <b>Merge failed:</b> <code>{e}</code>", parse_mode=ParseMode.HTML)
@@ -125,23 +140,48 @@ def _split_sync(in_path: str, out1: str, out2: str):
 
 
 async def process_pdf_split(update: Update, context: ContextTypes.DEFAULT_TYPE, doc, temp_dir: Path):
-    status = await update.message.reply_text("✂️ <b>Splitting PDF...</b>", parse_mode=ParseMode.HTML)
+    status = await update.message.reply_text("📥 <b>Downloading PDF...</b>", parse_mode=ParseMode.HTML)
     uid = update.effective_user.id
     stem = Path(doc.file_name or "document.pdf").stem
     in_path = temp_dir / f"split_{uid}_{doc.file_id}.pdf"
     out1 = temp_dir / f"{stem}_part1.pdf"
     out2 = temp_dir / f"{stem}_part2.pdf"
     try:
-        tg_file = await context.bot.get_file(doc.file_id)
-        await tg_file.download_to_drive(custom_path=str(in_path))
+        await download_tg_file(
+            context.bot,
+            doc,
+            in_path,
+            chat_id=update.effective_chat.id,
+            message_id=update.message.message_id,
+            status_msg=status,
+        )
+        await status.edit_text("✂️ <b>Splitting PDF...</b>", parse_mode=ParseMode.HTML)
         loop = asyncio.get_running_loop()
         total, c1, c2 = await loop.run_in_executor(None, _split_sync, str(in_path), str(out1), str(out2))
         if total < 2:
             return await status.edit_text("⚠️ PDF me sirf 1 page hai, split nahi ho sakti.")
-        with open(out1, "rb") as f1:
-            await update.message.reply_document(document=f1, filename=out1.name, caption=f"📄 Part 1 ({c1} pages)")
-        with open(out2, "rb") as f2:
-            await update.message.reply_document(document=f2, filename=out2.name, caption=f"📄 Part 2 ({c2} pages)")
+        await upload_tg_file(
+            context.bot,
+            update.effective_chat.id,
+            out1,
+            filename=out1.name,
+            caption=f"📄 Part 1 ({c1} pages)",
+            parse_mode=None,
+            reply_to_message_id=update.message.message_id,
+            status_msg=status,
+            progress_label="📤 <b>Uploading Part 1/2...</b>",
+        )
+        await upload_tg_file(
+            context.bot,
+            update.effective_chat.id,
+            out2,
+            filename=out2.name,
+            caption=f"📄 Part 2 ({c2} pages)",
+            parse_mode=None,
+            reply_to_message_id=update.message.message_id,
+            status_msg=status,
+            progress_label="📤 <b>Uploading Part 2/2...</b>",
+        )
         await status.delete()
     except Exception as e:
         await status.edit_text(f"❌ <b>Split failed:</b> <code>{e}</code>", parse_mode=ParseMode.HTML)
@@ -170,8 +210,15 @@ async def topdf_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_topdf_photos(update: Update, context: ContextTypes.DEFAULT_TYPE, photo):
     files = context.user_data.setdefault("topdf_files", [])
     path = TEMP_DIR / f"topdf_{update.effective_user.id}_{len(files)}_{photo.file_id}.jpg"
-    tg_file = await context.bot.get_file(photo.file_id)
-    await tg_file.download_to_drive(custom_path=str(path))
+    status = await update.message.reply_text("📥 <b>Downloading photo...</b>", parse_mode=ParseMode.HTML)
+    await download_tg_file(
+        context.bot,
+        photo,
+        path,
+        chat_id=update.effective_chat.id,
+        message_id=update.message.message_id,
+        status_msg=status,
+    )
     files.append(str(path))
     kb = InlineKeyboardMarkup([
         [
@@ -179,7 +226,7 @@ async def handle_topdf_photos(update: Update, context: ContextTypes.DEFAULT_TYPE
             InlineKeyboardButton("❌ Cancel", callback_data="cancel_topdf"),
         ]
     ])
-    await update.message.reply_text(f"✅ Photo #{len(files)} added.", reply_markup=kb)
+    await status.edit_text(f"✅ Photo #{len(files)} added.", reply_markup=kb)
 
 
 def _images_to_pdf_sync(paths: list, out_path: str):
@@ -215,13 +262,15 @@ async def topdf_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, _images_to_pdf_sync, files, str(out_path))
-        with open(out_path, "rb") as f:
-            await query.message.reply_document(
-                document=f,
-                filename="photos.pdf",
-                caption=f"✅ <b>PDF Ready!</b> ({len(files)} pages)",
-                parse_mode=ParseMode.HTML,
-            )
+        await upload_tg_file(
+            context.bot,
+            query.message.chat_id,
+            out_path,
+            filename="photos.pdf",
+            caption=f"✅ <b>PDF Ready!</b> ({len(files)} pages)",
+            parse_mode=ParseMode.HTML,
+            status_msg=query.message,
+        )
         await query.message.delete()
     except Exception as e:
         await query.edit_message_text(f"❌ <b>Failed:</b> <code>{e}</code>", parse_mode=ParseMode.HTML)

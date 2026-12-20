@@ -5,6 +5,7 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 from auth import auth
+from hariom.tg_files import download_tg_file, upload_tg_file
 
 
 async def set_lang_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -77,13 +78,28 @@ async def process_pdf_lock(update: Update, context: ContextTypes.DEFAULT_TYPE, d
     stem = Path(doc.file_name or "document.pdf").stem
     in_path = temp_dir / f"lock_{uid}_{doc.file_id}.pdf"
     out_path = temp_dir / f"{stem}_locked.pdf"
+    meta = context.user_data.get("last_pdf_meta") or {}
     try:
-        tg_file = await context.bot.get_file(doc.file_id)
-        await tg_file.download_to_drive(custom_path=str(in_path))
+        await download_tg_file(
+            context.bot,
+            doc,
+            in_path,
+            chat_id=meta.get("chat_id", update.effective_chat.id),
+            message_id=meta.get("message_id"),
+            status_msg=status,
+        )
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, _lock_sync, str(in_path), str(out_path), password)
-        with open(out_path, "rb") as f:
-            await update.message.reply_document(document=f, filename=out_path.name, caption="🔐 PDF locked!")
+        await upload_tg_file(
+            context.bot,
+            update.effective_chat.id,
+            out_path,
+            filename=out_path.name,
+            caption="🔐 PDF locked!",
+            parse_mode=None,
+            reply_to_message_id=update.message.message_id,
+            status_msg=status,
+        )
         await status.delete()
     except Exception as e:
         await status.edit_text(f"❌ <b>Failed:</b> <code>{e}</code>", parse_mode=ParseMode.HTML)
@@ -115,13 +131,28 @@ async def process_pdf_unlock(update: Update, context: ContextTypes.DEFAULT_TYPE,
     stem = Path(doc.file_name or "document.pdf").stem
     in_path = temp_dir / f"unlock_{uid}_{doc.file_id}.pdf"
     out_path = temp_dir / f"{stem}_unlocked.pdf"
+    meta = context.user_data.get("last_pdf_meta") or {}
     try:
-        tg_file = await context.bot.get_file(doc.file_id)
-        await tg_file.download_to_drive(custom_path=str(in_path))
+        await download_tg_file(
+            context.bot,
+            doc,
+            in_path,
+            chat_id=meta.get("chat_id", update.effective_chat.id),
+            message_id=meta.get("message_id"),
+            status_msg=status,
+        )
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, _unlock_sync, str(in_path), str(out_path), password)
-        with open(out_path, "rb") as f:
-            await update.message.reply_document(document=f, filename=out_path.name, caption="🔓 PDF unlocked!")
+        await upload_tg_file(
+            context.bot,
+            update.effective_chat.id,
+            out_path,
+            filename=out_path.name,
+            caption="🔓 PDF unlocked!",
+            parse_mode=None,
+            reply_to_message_id=update.message.message_id,
+            status_msg=status,
+        )
         await status.delete()
     except Exception as e:
         await status.edit_text(f"❌ <b>Failed:</b> <code>{e}</code>", parse_mode=ParseMode.HTML)
@@ -159,13 +190,28 @@ async def process_pdf_watermark(update: Update, context: ContextTypes.DEFAULT_TY
     stem = Path(doc.file_name or "document.pdf").stem
     in_path = temp_dir / f"wm_{uid}_{doc.file_id}.pdf"
     out_path = temp_dir / f"{stem}_watermarked.pdf"
+    meta = context.user_data.get("last_pdf_meta") or {}
     try:
-        tg_file = await context.bot.get_file(doc.file_id)
-        await tg_file.download_to_drive(custom_path=str(in_path))
+        await download_tg_file(
+            context.bot,
+            doc,
+            in_path,
+            chat_id=meta.get("chat_id", update.effective_chat.id),
+            message_id=meta.get("message_id"),
+            status_msg=status,
+        )
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, _watermark_sync, str(in_path), str(out_path), text)
-        with open(out_path, "rb") as f:
-            await update.message.reply_document(document=f, filename=out_path.name, caption="✍️ Watermark added!")
+        await upload_tg_file(
+            context.bot,
+            update.effective_chat.id,
+            out_path,
+            filename=out_path.name,
+            caption="✍️ Watermark added!",
+            parse_mode=None,
+            reply_to_message_id=update.message.message_id,
+            status_msg=status,
+        )
         await status.delete()
     except Exception as e:
         await status.edit_text(f"❌ <b>Failed:</b> <code>{e}</code>", parse_mode=ParseMode.HTML)

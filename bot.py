@@ -32,6 +32,7 @@ from pdf_tools import (merge_command, handle_merge_docs, merge_callback,
                        topdf_command, handle_topdf_photos, topdf_callback)
 
 from hariom.pdf_to_html import html_command, process_pdf_to_html 
+from hariom.html_to_pdf import html2pdf_command, process_html_file_to_pdf
 
 from hariom.extra_features import (
     set_lang_command, lang_callback, feedback_command, handle_feedback_text,
@@ -44,12 +45,16 @@ from hariom.advanced_tools import (
     ocr_command, process_ocr,
     link2pdf_command, process_link2pdf,
     office_convert_command, office_callback, process_office_doc,
-    compress_command, process_compress,
+    compress_command, compress_callback, handle_compress_size_text,
+    process_compress, process_compress_pdf,
     img_convert_command, process_img_convert, format_callback,
     img_lock_command, process_img_lock, process_img_lock_pwd,
     extract_images_command, process_extract_images,
     remove_page_command, process_remove_page_pdf, process_remove_page_num,
     text2pdf_command, process_text2pdf
+)
+from hariom.tg_files import (
+    MAX_FILE_SIZE_MB, download_tg_file, upload_tg_file
 )
 
 # 🔥 NAYE IMPORTS (Media & Refer)
@@ -78,44 +83,8 @@ import fitz
 load_dotenv()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-API_ID = os.getenv("API_ID")
-API_HASH = os.getenv("API_HASH")
-MAX_FILE_SIZE_MB = 2000
-MTPROTO_SESSION_PATH = str(Path(__file__).parent / "mtproto_helper")
 TEMP_DIR = Path(__file__).parent / "temp_files"
 TEMP_DIR.mkdir(parents=True, exist_ok=True)
-
-_mtproto_client = None
-_mtproto_lock = asyncio.Lock()
-
-
-async def get_mtproto_client():
-    global _mtproto_client
-    async with _mtproto_lock:
-        if _mtproto_client is None:
-            if not API_ID or not API_HASH:
-                raise RuntimeError("50MB+ files ke liye .env me API_ID aur API_HASH add karein.")
-            from telethon import TelegramClient
-            _mtproto_client = TelegramClient(
-                MTPROTO_SESSION_PATH,
-                int(API_ID),
-                API_HASH,
-                receive_updates=False,
-                request_retries=5,
-                connection_retries=5,
-            )
-            await _mtproto_client.start(bot_token=BOT_TOKEN)
-        elif not _mtproto_client.is_connected():
-            await _mtproto_client.connect()
-        return _mtproto_client
-
-
-async def fetch_mtproto_message(mtproto, chat_id: int, message_id: int):
-    target_entity = chat_id if str(chat_id).startswith("-100") else None
-    tg_msg = await mtproto.get_messages(target_entity, ids=message_id)
-    if not tg_msg:
-        raise RuntimeError("Large file ko MTProto se fetch nahi kiya ja saka.")
-    return tg_msg
 
 FORCE_JOIN_LINK = "https://t.me/+x4uPyfW_bQgyODM1"
 FORCE_JOIN_CHANNEL = -1005622343213
@@ -208,6 +177,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"✂️ /split - PDF todein\n"
         f"📄 /topdf - Photos ko PDF me badlein\n"
         f"🌐 /html - PDF se Webpage banayein\n"
+        f"📰 /html2pdf - HTML Summary → 1-2 Page PDF\n"
         f"🔐 /lock - PDF par password lagayein\n"
         f"🔓 /unlock - PDF ka password hatayein\n"
         f"✍️ /watermark - PDF par Watermark lagayein"
@@ -218,7 +188,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"🔍 /ocr - Image se text nikalye\n"
         f"🌐 /link2pdf - Link ko PDF banayein\n"
         f"📄 /office - Word↔PDF convert karein\n"
-        f"🗜️ /compress - Image compress karein\n"
+        f"🗜️ /compress - PDF/Image compress (KB/MB limit)\n"
         f"🖼️ /imgconvert - Image format badlein\n"
         f"🔒 /imglock - Image lock karein\n"
         f"📂 /extractimg - PDF se images nikalye\n"
@@ -316,6 +286,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await office_callback(update, context)
     if query.data.startswith("convert_to:"):
         return await format_callback(update, context)
+    if query.data.startswith("cmp_"):
+        return await compress_callback(update, context)
 
     if query.data == "show_layout":
         await query.answer()
@@ -345,7 +317,28 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     doc = update.message.document
     if not doc: return
-    
+
+    file_size_mb = (doc.file_size or 0) / (1024 * 1024)
+    if file_size_mb > MAX_FILE_SIZE_MB:
+        return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} File {MAX_FILE_SIZE_MB}MB se badi hai!", parse_mode=ParseMode.HTML)
+
+    file_name = doc.file_name or "document.pdf"
+    lower_name = file_name.lower()
+    mime = (doc.mime_type or "").lower()
+    is_pdf = lower_name.endswith(".pdf") or mime == "application/pdf"
+    is_html = lower_name.endswith((".html", ".htm")) or mime == "text/html"
+    is_image = mime.startswith("image/") or lower_name.endswith((".jpg", ".jpeg", ".png", ".webp", ".bmp"))
+
+    if is_pdf:
+        context.user_data["last_pdf"] = doc
+        context.user_data["last_pdf_meta"] = {
+            "chat_id": update.effective_chat.id,
+            "message_id": update.message.message_id,
+        }
+
+    if context.user_data.get("waiting_for_html2pdf"):
+        context.user_data["waiting_for_html2pdf"] = False
+        return await process_html_file_to_pdf(update, context, doc)
     if context.user_data.get("office_mode"):
         return await process_office_doc(update, context, doc)
     if context.user_data.get("waiting_for_extract_img"):
@@ -354,43 +347,38 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("waiting_for_remove_page"):
         context.user_data["waiting_for_remove_page"] = False
         return await process_remove_page_pdf(update, context, doc)
-
-    context.user_data["last_pdf"] = doc
-    file_size_mb = (doc.file_size or 0) / (1024 * 1024)
-    
-    if file_size_mb > MAX_FILE_SIZE_MB:
-        return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} File {MAX_FILE_SIZE_MB}MB se badi hai!", parse_mode=ParseMode.HTML)
+    if context.user_data.get("waiting_for_compress"):
+        context.user_data["waiting_for_compress"] = False
+        if is_pdf:
+            return await process_compress_pdf(update, context, doc)
+        if is_image:
+            return await process_compress(update, context, doc, filename=file_name)
+        return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} Compress karne ke liye PDF ya Image bhejein!", parse_mode=ParseMode.HTML)
 
     if context.user_data.get("expecting_html"):
         context.user_data["expecting_html"] = False
-        if file_size_mb > 20:
-            return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} File 20MB se badi hai!", parse_mode=ParseMode.HTML)
-        if doc.file_name.lower().endswith(".pdf"): return await process_pdf_to_html(update, context, doc, TEMP_DIR, update.effective_user.id)
+        if is_pdf: return await process_pdf_to_html(update, context, doc, TEMP_DIR, update.effective_user.id)
         else: return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} PDF bhejein!", parse_mode=ParseMode.HTML)
 
     if context.user_data.get("merge_mode"):
-        if file_size_mb > 20:
-            return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} File 20MB se badi hai!", parse_mode=ParseMode.HTML)
-        if doc.file_name.lower().endswith(".pdf"): return await handle_merge_docs(update, context, doc)
+        if is_pdf: return await handle_merge_docs(update, context, doc)
         else: return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} PDF bhejein!", parse_mode=ParseMode.HTML)
             
     if context.user_data.get("split_mode"):
         context.user_data["split_mode"] = False
-        if file_size_mb > 20:
-            return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} File 20MB se badi hai!", parse_mode=ParseMode.HTML)
-        if doc.file_name.lower().endswith(".pdf"): return await process_pdf_split(update, context, doc, TEMP_DIR)
+        if is_pdf: return await process_pdf_split(update, context, doc, TEMP_DIR)
         else: return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} PDF bhejein!", parse_mode=ParseMode.HTML)
             
     if context.user_data.get("expecting_img"):
         context.user_data["expecting_img"] = False
-        if file_size_mb > 20:
-            return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} File 20MB se badi hai!", parse_mode=ParseMode.HTML)
-        if doc.file_name.lower().endswith(".pdf"): return await process_pdf_to_zip(update, context, doc, TEMP_DIR, update.effective_user.id)
+        if is_pdf: return await process_pdf_to_zip(update, context, doc, TEMP_DIR, update.effective_user.id)
         else: return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} PDF bhejein!", parse_mode=ParseMode.HTML)
 
-    file_name = doc.file_name or "document.pdf"
-    if not file_name.lower().endswith(".pdf"):
-        return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} Sirf PDF bhejiye.", parse_mode=ParseMode.HTML)
+    if is_html:
+        return await process_html_file_to_pdf(update, context, doc)
+
+    if not is_pdf:
+        return await update.message.reply_text(f"{em(EMOJI_WARNING, '⚠️')} Sirf PDF ya HTML file bhejiye.", parse_mode=ParseMode.HTML)
         
     user_id = update.effective_user.id
     selected_layout = user_preferences.get(user_id, "4in1")
@@ -402,14 +390,14 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     output_path = TEMP_DIR / f"{user_id}_{doc.file_id}_{selected_layout}.pdf"
     
     try:
-        mtproto = None
-        if file_size_mb > 20:
-            mtproto = await get_mtproto_client()
-            tg_msg = await fetch_mtproto_message(mtproto, update.effective_chat.id, update.message.message_id)
-            await mtproto.download_media(tg_msg, file=str(input_path))
-        else:
-            tg_file = await context.bot.get_file(doc.file_id)
-            await tg_file.download_to_drive(custom_path=str(input_path))
+        await download_tg_file(
+            context.bot,
+            doc,
+            input_path,
+            chat_id=update.effective_chat.id,
+            message_id=update.message.message_id,
+            status_msg=status_msg,
+        )
         src_pdf = fitz.open(str(input_path))
         orig_pages = len(src_pdf)
         src_pdf.close()
@@ -424,30 +412,16 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         out_pdf.close()
         
         caption = f"{em(EMOJI_CHECK, '✅')} <b>Successful!</b>\n<blockquote>{em(EMOJI_PDF, '📄')} Original: {orig_pages}\n{em(EMOJI_FILE, '📑')} New: {out_pages}</blockquote>"
-        out_size_mb = output_path.stat().st_size / (1024 * 1024)
-        if out_size_mb > 50:
-            from telethon.tl.types import DocumentAttributeFilename
-            if mtproto is None:
-                mtproto = await get_mtproto_client()
-                await fetch_mtproto_message(mtproto, update.effective_chat.id, update.message.message_id)
-            await status_msg.edit_text(f"{em(EMOJI_UPLOAD, '📤')} <b>Uploading...</b>", parse_mode=ParseMode.HTML)
-            input_file = await mtproto.upload_file(str(output_path), file_name=output_filename, part_size_kb=512)
-            await mtproto.send_file(
-                update.effective_chat.id,
-                file=input_file,
-                caption=caption,
-                parse_mode="html",
-                reply_to=update.message.message_id,
-                force_document=True,
-                attributes=[DocumentAttributeFilename(output_filename)],
-            )
-        else:
-            with open(output_path, "rb") as f_out:
-                await update.message.reply_document(
-                    document=f_out, filename=output_filename, 
-                    caption=caption,
-                    parse_mode=ParseMode.HTML
-                )
+        await upload_tg_file(
+            context.bot,
+            update.effective_chat.id,
+            output_path,
+            filename=output_filename,
+            caption=caption,
+            parse_mode=ParseMode.HTML,
+            reply_to_message_id=update.message.message_id,
+            status_msg=status_msg,
+        )
         await status_msg.delete()
     except Exception as e:
         try:
@@ -484,6 +458,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if await handle_feedback_text(update, context): return
+    if await handle_compress_size_text(update, context, update.message.text): return
     
     if context.user_data.get("waiting_for_link2pdf"):
         context.user_data["waiting_for_link2pdf"] = False
@@ -533,6 +508,10 @@ async def set_html_mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear() 
     context.user_data["expecting_html"] = True
     await html_command(update, context)
+@require_auth
+async def set_html2pdf_mode(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.clear()
+    await html2pdf_command(update, context)
 
 # ==========================================
 # OWNER COMMANDS
@@ -582,6 +561,8 @@ async def post_init(application):
         BotCommand("merge", "🔗 PDFs को जोड़ें"),
         BotCommand("split", "✂️ PDF को तोड़ें"),
         BotCommand("topdf", "📄 फोटो से PDF बनाएं"),
+        BotCommand("html2pdf", "📰 HTML Summary → 1-2 Page PDF"),
+        BotCommand("compress", "🗜️ PDF/Image कंप्रेस (KB/MB लिमिट)"),
         BotCommand("help", "📖 मदद और सभी कमांड्स"),
         BotCommand("id", "🆔 अपनी आईडी देखें"),
         BotCommand("broadcast", "📢 Auth Users को मैसेज (Owner)"),
@@ -597,10 +578,11 @@ def main():
     app = (
         ApplicationBuilder()
         .token(BOT_TOKEN)
-        .connect_timeout(30)
-        .read_timeout(120)
-        .write_timeout(120)
-        .pool_timeout(30)
+        .connect_timeout(60)
+        .read_timeout(300)
+        .write_timeout(300)
+        .media_write_timeout(600)
+        .pool_timeout(60)
         .post_init(post_init)
         .build()
     )
@@ -618,6 +600,7 @@ def main():
     app.add_handler(CommandHandler("split", set_split_mode))
     app.add_handler(CommandHandler("topdf", set_topdf_mode))
     app.add_handler(CommandHandler("html", set_html_mode))
+    app.add_handler(CommandHandler("html2pdf", set_html2pdf_mode))
     
     app.add_handler(CommandHandler("ocr", ocr_command))
     app.add_handler(CommandHandler("link2pdf", link2pdf_command))
