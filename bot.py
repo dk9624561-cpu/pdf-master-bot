@@ -572,6 +572,16 @@ async def post_init(application):
         BotCommand("deauth", "❌ एक्सेस हटाएं (Owner)"),
     ]
     await application.bot.set_my_commands(commands)
+    from hariom.tg_files import _has_mtproto_creds
+    from converter import get_browser_path
+    browser = get_browser_path()
+    logger.info(
+        "Bot ready | mtproto_creds=%s | owner_id=%s | browser=%s (exists=%s)",
+        _has_mtproto_creds(),
+        auth.owner_id,
+        browser,
+        os.path.exists(browser),
+    )
 
 def main():
     if not BOT_TOKEN: sys.exit(1)

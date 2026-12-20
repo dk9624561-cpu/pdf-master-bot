@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import time
 from pathlib import Path
@@ -7,6 +8,7 @@ from dotenv import load_dotenv
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, NetworkError, TimedOut
 
+logger = logging.getLogger("TGFiles")
 load_dotenv()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -285,7 +287,8 @@ async def upload_tg_file(
             if as_type == "video":
                 send_kwargs["supports_streaming"] = True
             return await mtproto.send_file(**send_kwargs)
-        except Exception:
+        except Exception as exc:
+            logger.warning("MTProto live upload failed (size=%d, must=%s): %s", size, must_use_mtproto, exc)
             if must_use_mtproto:
                 raise
             # Fall back to Bot API if optional MTProto live upload fails for <= 45 MB
@@ -331,7 +334,25 @@ async def upload_tg_file(
                 pass
         updater = _make_progress_updater(status_msg, label, size)
         await updater(0, force=True)
-        input_file = await mtproto.upload_file(str(file_path), file_name=out_name, part_size_kb=512)
+        fb_state = {"last_sched": 0.0, "task": None}
+
+        def _on_fb_progress(cur: int, tot: int):
+            now = time.monotonic()
+            if (now - fb_state["last_sched"]) < 2.5:
+                return
+            if fb_state["task"] and not fb_state["task"].done():
+                return
+            fb_state["last_sched"] = now
+            fb_state["task"] = asyncio.create_task(updater(cur))
+
+        input_file = await mtproto.upload_file(
+            str(file_path),
+            file_name=out_name,
+            part_size_kb=512,
+            progress_callback=_on_fb_progress,
+        )
+        if fb_state["task"] and not fb_state["task"].done():
+            fb_state["task"].cancel()
         await updater(size, force=True)
         send_kwargs = {
             "entity": chat_id,
